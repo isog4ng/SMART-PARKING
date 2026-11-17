@@ -12,6 +12,10 @@ Route::post('/daftar', [AuthController::class, 'register'])->name('register.post
 Route::get('/masuk',  [AuthController::class, 'showLogin'])->name('login');
 Route::post('/masuk', [AuthController::class, 'login'])->name('login.post');
 
+// ── Google OAuth ───────────────────────────────────────────────────────────────
+Route::get('/auth/google',          [AuthController::class, 'googleRedirect'])->name('google.redirect');
+Route::get('/auth/google/callback', [AuthController::class, 'googleCallback'])->name('google.callback');
+
 // ── Protected ─────────────────────────────────────────────────────────────────
 Route::middleware('auth')->group(function () {
     Route::get('/dashboard', [AuthController::class, 'dashboard'])->name('dashboard');
