@@ -222,7 +222,7 @@
     </div>
 
     {{-- Card 4: Find Button --}}
-    <button style="
+    <button type="button" onclick="goToSearchPage('res')" style="
       background:#2563eb;color:white;
       border:none;border-radius:12px;
       font-size:15px;font-weight:700;
@@ -281,7 +281,7 @@
     </div>
 
     {{-- Find Button --}}
-    <button style="
+    <button type="button" onclick="goToSearchPage('bul')" style="
       background:#2563eb;color:white;
       border:none;border-radius:14px;
       font-size:15px;font-weight:700;
@@ -291,8 +291,8 @@
       font-family:inherit;
       transition:background .2s;
     "
-  onmouseover="this.style.background='#3a7ae8'"
-    onmouseout="this.style.background='#4f8ef7'">
+    onmouseover="this.style.background='#1d4ed8'"
+    onmouseout="this.style.background='#2563eb'">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="white">
         <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
       </svg>
@@ -479,9 +479,11 @@ function handleLocKey(e, mode) {
     e.preventDefault();
     if (locHighlight[mode] >= 0 && results[locHighlight[mode]]) {
       selectLocOpt(mode, locHighlight[mode]);
+    } else if (results.length > 0) {
+      selectLocOpt(mode, 0);
     } else if (document.getElementById('loc-input-' + mode).value.trim()) {
       closeLocDropdown(mode);
-      goToNextStep(mode);
+      goToSearchPage(mode);
     }
   } else if (e.key === 'Escape') {
     closeLocDropdown(mode);
@@ -492,13 +494,21 @@ function selectLocOpt(mode, idx) {
   const p = locFiltered[mode][idx];
   document.getElementById('loc-input-' + mode).value = p.name;
   closeLocDropdown(mode);
-  goToNextStep(mode);
+  goToSearchPage(mode, p.name);
 }
 
 function useMyLocation(mode) {
   document.getElementById('loc-input-' + mode).value = 'Lokasi Saya';
   closeLocDropdown(mode);
-  goToNextStep(mode);
+  if (navigator.geolocation) {
+    navigator.geolocation.getCurrentPosition(
+      pos => goToSearchPage(mode, 'Lokasi Saya', pos.coords.latitude, pos.coords.longitude),
+      ()  => goToSearchPage(mode, 'Tunjungan Plaza 1-6'),
+      { timeout: 4000 }
+    );
+  } else {
+    goToSearchPage(mode, 'Tunjungan Plaza 1-6');
+  }
 }
 
 function closeLocDropdown(mode) {
@@ -506,15 +516,33 @@ function closeLocDropdown(mode) {
   if (dd) dd.style.display = 'none';
 }
 
-function goToNextStep(mode) {
+function goToSearchPage(mode, overrideQuery = null, lat = null, lng = null) {
+  const inp = document.getElementById('loc-input-' + mode);
+  const activeCity = document.getElementById('locLabel')?.textContent?.trim() || 'Surabaya';
+  const fallbackLoc = activeCity === 'Sidoarjo' ? 'Lippo Plaza Sidoarjo' : 'Tunjungan Plaza 1-6';
+  const q = (overrideQuery || inp?.value?.trim() || fallbackLoc);
+
+  const params = new URLSearchParams({
+    q: q,
+    mode: mode === 'bul' ? 'bulanan' : 'reservasi',
+  });
+
   if (mode === 'res') {
-    // Focus Waktu Masuk
-    const masuk = document.getElementById('masuk-time');
-    if (masuk) { masuk.focus(); try { masuk.showPicker(); } catch(e) {} }
+    const masuk  = document.getElementById('masuk-time')?.value;
+    const keluar = document.getElementById('keluar-time')?.value;
+    if (masuk)  params.set('masuk', masuk);
+    if (keluar) params.set('keluar', keluar);
+  }
+  if (lat !== null && lng !== null) {
+    params.set('lat', lat);
+    params.set('lng', lng);
+  }
+
+  const url = `{{ route('parking.search') }}?${params.toString()}`;
+  if (typeof navigateTo === 'function') {
+    navigateTo(url);
   } else {
-    // Bulanan: langsung trigger cari
-    document.getElementById('loc-input-bul').closest('div').parentElement
-      .querySelector('button').click();
+    window.location.href = url;
   }
 }
 

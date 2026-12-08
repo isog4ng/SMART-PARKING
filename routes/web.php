@@ -2,9 +2,12 @@
 
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\ParkingController;
 
 // ── Public ────────────────────────────────────────────────────────────────────
 Route::get('/', [AuthController::class, 'splash'])->name('splash');
+Route::get('/cari', [ParkingController::class, 'search'])->name('parking.search');
+Route::get('/parkir/{id}', [ParkingController::class, 'detail'])->whereNumber('id')->name('parking.detail');
 
 Route::get('/daftar',  [AuthController::class, 'showRegister'])->name('register');
 Route::post('/daftar', [AuthController::class, 'register'])->name('register.post');
