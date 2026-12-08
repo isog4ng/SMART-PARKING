@@ -781,9 +781,13 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="#6b7280"><path d="M7 10l5 5 5-5z"/></svg>
         </button>
         <div class="account-dd" id="accDd">
-          <a href="{{ route('dashboard') }}" class="acc-item">Beranda</a>
-          <a href="#" class="acc-item" onclick="showMyBookings(event)">Sesi Parkir</a>
-          <a href="#" class="acc-item" onclick="switchMode('bulanan');toggleAccMenu();return false;">Parkir Bulanan</a>
+          <a href="{{ route('account.sessions') }}" class="acc-item">Sesi Parkir</a>
+          <a href="{{ route('account.monthly') }}" class="acc-item">Parkir Bulanan</a>
+          <a href="{{ route('account.favorites') }}" class="acc-item">Favorit</a>
+          <div class="acc-sep"></div>
+          <a href="{{ route('account.profile') }}" class="acc-item">Profil</a>
+          <a href="{{ route('account.payments') }}" class="acc-item">Metode Pembayaran</a>
+          <a href="{{ route('account.vehicles') }}" class="acc-item">Kendaraan</a>
           <div class="acc-sep"></div>
           <form action="{{ route('logout') }}" method="POST" style="margin:0">
             @csrf
@@ -1292,6 +1296,18 @@ const PARKING_LOTS = [
 // ══════════════════════════════════════════════════════════════
 // 3. STATE
 // ══════════════════════════════════════════════════════════════
+const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || '';
+const IS_AUTH = @json(Auth::check());
+const DEFAULT_VEHICLE = @json($defaultVehicle ?? null);
+const FAVORITE_IDS = new Set(@json($favoriteIds ?? []));
+const SERVER_LOTS = @json($lots ?? []);
+if (Array.isArray(SERVER_LOTS) && SERVER_LOTS.length > 0) {
+  SERVER_LOTS.forEach(sl => {
+    const local = PARKING_LOTS.find(l => l.id === sl.id);
+    if (local) local.slots = sl.slots;
+  });
+}
+
 let state = {
   query: @json($query),
   mode: @json($mode),
@@ -1303,7 +1319,7 @@ let state = {
   selectedLotId: null,
   ddHighlight: -1,
   ddFiltered: [],
-  bookings: JSON.parse(localStorage.getItem('sp_bookings') || '[]'),
+  bookings: @json($myReservations ?? []),
 };
 
 const GOOGLE_MAPS_KEY = @json($googleMapsKey ?? '');
@@ -1701,6 +1717,11 @@ function renderAll(panToCenter = false) {
             </div>
           </div>
           <div class="lot-actions">
+            <button type="button" class="btn-detail" style="padding:8px 11px;margin-right:auto;color:${FAVORITE_IDS.has(lot.id) ? '#ef4444' : '#6b7280'};"
+              title="${FAVORITE_IDS.has(lot.id) ? 'Hapus dari Favorit' : 'Simpan ke Favorit'}"
+              onclick="event.stopPropagation();toggleFavLot(${lot.id}, this)">
+              ${FAVORITE_IDS.has(lot.id) ? '♥' : '♡'}
+            </button>
             <button type="button" class="btn-detail" onclick="event.stopPropagation();openDetail(${lot.id})">Detail</button>
             ${lot.driveUp ? '' : `<button type="button" class="btn-reserve" onclick="event.stopPropagation();openReserve(${lot.id})">Reservasi</button>`}
           </div>
@@ -2070,6 +2091,33 @@ document.addEventListener('click', e => {
 // ══════════════════════════════════════════════════════════════
 // 8. DETAIL & RESERVATION MODALS
 // ══════════════════════════════════════════════════════════════
+async function toggleFavLot(lotId, btn) {
+  if (!IS_AUTH) {
+    window.location.href = `{{ route('login') }}`;
+    return;
+  }
+  try {
+    const res = await fetch(`{{ route('account.favorites.toggle') }}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'X-CSRF-TOKEN': CSRF_TOKEN,
+      },
+      body: JSON.stringify({ parking_lot_id: lotId }),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.favorited) FAVORITE_IDS.add(lotId);
+    else FAVORITE_IDS.delete(lotId);
+    if (btn) {
+      btn.textContent = data.favorited ? '♥' : '♡';
+      btn.style.color = data.favorited ? '#ef4444' : '#6b7280';
+      btn.title = data.favorited ? 'Hapus dari Favorit' : 'Simpan ke Favorit';
+    }
+  } catch (e) {}
+}
+
 function openDetail(lotId) {
   const params = new URLSearchParams({
     q: state.query,
@@ -2099,15 +2147,15 @@ function openReserve(lotId) {
     <form class="modal-body" onsubmit="confirmBooking(event, ${lot.id})">
       <div class="form-grp">
         <label>Nomor Polisi Kendaraan</label>
-        <input type="text" id="bkPlate" placeholder="Contoh: L 1234 AB" required style="text-transform:uppercase;font-weight:700;letter-spacing:.5px;"/>
+        <input type="text" id="bkPlate" value="${escapeHtml(DEFAULT_VEHICLE?.plate || '')}" placeholder="Contoh: L 1234 AB" required style="text-transform:uppercase;font-weight:700;letter-spacing:.5px;"/>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
         <div class="form-grp">
           <label>Jenis Kendaraan</label>
           <select id="bkVehicle">
-            <option value="Mobil">Mobil</option>
-            <option value="SUV / MPV">SUV / MPV</option>
-            <option value="Motor">Motor</option>
+            <option value="Mobil" ${DEFAULT_VEHICLE?.type === 'Mobil' ? 'selected' : ''}>Mobil</option>
+            <option value="SUV / MPV" ${DEFAULT_VEHICLE?.type === 'SUV / MPV' ? 'selected' : ''}>SUV / MPV</option>
+            <option value="Motor" ${DEFAULT_VEHICLE?.type === 'Motor' ? 'selected' : ''}>Motor</option>
           </select>
         </div>
         <div class="form-grp">
@@ -2131,67 +2179,119 @@ function openReserve(lotId) {
         <div class="sum-row total"><span>Total Bayar</span><span>${formatRp(total)}</span></div>
       </div>
 
-      <button type="submit" class="modal-cta blue">Bayar & Konfirmasi Reservasi</button>
+      <div id="bkFormErr" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#dc2626;font-size:12.5px;font-weight:500;"></div>
+      <button type="submit" class="modal-cta blue" id="btnConfirmBk">Bayar & Konfirmasi Reservasi</button>
     </form>
   `;
   document.getElementById('reserveModal').classList.add('open');
 }
 
-function confirmBooking(e, lotId) {
+async function confirmBooking(e, lotId) {
   e.preventDefault();
   const lot = PARKING_LOTS.find(l => l.id === lotId);
+  const btn = document.getElementById('btnConfirmBk');
+  const errBox = document.getElementById('bkFormErr');
+  if (errBox) errBox.style.display = 'none';
+  if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan ke database...'; }
+
   const plate = document.getElementById('bkPlate').value.trim().toUpperCase();
   const vehicle = document.getElementById('bkVehicle').value;
   const pay = document.getElementById('bkPay').value;
-  const total = computeLotPrice(lot) + 2000;
-  const code = 'SP-' + Math.floor(100000 + Math.random() * 900000);
 
-  // Decrement available slot locally
-  if (lot.slots > 1) lot.slots -= 1;
+  try {
+    const res = await fetch(`{{ route('reservations.store') }}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'X-CSRF-TOKEN': CSRF_TOKEN,
+      },
+      body: JSON.stringify({
+        parking_lot_id: lotId,
+        booking_type: state.mode,
+        plate_number: plate,
+        vehicle_type: vehicle,
+        payment_method: pay,
+        check_in: state.masuk,
+        check_out: state.keluar,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message || 'Gagal menyimpan reservasi.');
+    }
 
-  state.bookings.unshift({
-    code, lotName: lot.name, entrance: lot.entrance, plate, vehicle, pay, total,
-    time: state.mode === 'bulanan' ? 'Paket 30 Hari' : `${formatShortDate(state.masuk)} – ${formatShortDate(state.keluar)}`,
-  });
-  localStorage.setItem('sp_bookings', JSON.stringify(state.bookings.slice(0, 10)));
-  renderAll(false);
+    const r = data.reservation;
+    if (lot && lot.slots > 0) lot.slots -= 1;
+    state.bookings.unshift(r);
+    renderAll(false);
 
-  document.getElementById('reserveModalContent').innerHTML = `
-    <div class="modal-body ticket-box">
-      <div style="width:52px;height:52px;border-radius:50%;background:#dcfce7;color:#16a34a;display:flex;align-items:center;justify-content:center;margin:0 auto 12px;">
-        <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
+    document.getElementById('reserveModalContent').innerHTML = `
+      <div class="modal-body ticket-box">
+        <div style="width:52px;height:52px;border-radius:50%;background:#dcfce7;color:#16a34a;display:flex;align-items:center;justify-content:center;margin:0 auto 12px;">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
+        </div>
+        <h2 class="modal-title">Reservasi Berhasil!</h2>
+        <p class="modal-addr" style="margin-bottom:12px;">Tersimpan di database. Tunjukkan kode ini saat masuk gate.</p>
+        <div class="ticket-code">${escapeHtml(r.code)}</div>
+
+        <div style="width:124px;height:124px;margin:0 auto 16px;padding:10px;border:1px solid #e5e7eb;border-radius:12px;background:#fff;">
+          <svg viewBox="0 0 100 100" width="100%" height="100%" fill="#111827">
+            <rect x="6" y="6" width="26" height="26" rx="3" fill="none" stroke="#111827" stroke-width="6"/><rect x="13" y="13" width="12" height="12"/>
+            <rect x="68" y="6" width="26" height="26" rx="3" fill="none" stroke="#111827" stroke-width="6"/><rect x="75" y="13" width="12" height="12"/>
+            <rect x="6" y="68" width="26" height="26" rx="3" fill="none" stroke="#111827" stroke-width="6"/><rect x="13" y="75" width="12" height="12"/>
+            <rect x="42" y="10" width="8" height="8"/><rect x="54" y="18" width="8" height="8"/><rect x="42" y="30" width="16" height="8"/>
+            <rect x="10" y="42" width="14" height="8"/><rect x="30" y="44" width="12" height="12"/><rect x="50" y="46" width="10" height="10"/>
+            <rect x="68" y="42" width="24" height="8"/><rect x="44" y="64" width="12" height="12"/><rect x="64" y="64" width="14" height="8"/>
+            <rect x="82" y="68" width="10" height="22"/><rect x="44" y="84" width="28" height="8"/>
+          </svg>
+        </div>
+
+        <div class="summary-box" style="text-align:left;">
+          <div class="sum-row"><span>Lokasi</span><b>${escapeHtml(r.lotName)}</b></div>
+          ${r.slot ? `<div class="sum-row"><span>Area / Slot</span><b>${escapeHtml(r.area || 'Utama')} • ${escapeHtml(r.slot)}</b></div>` : ''}
+          <div class="sum-row"><span>Kendaraan</span><b>${escapeHtml(r.plate)} (${escapeHtml(r.vehicle)})</b></div>
+          <div class="sum-row"><span>Durasi</span><b>${escapeHtml(r.time)}</b></div>
+          <div class="sum-row total"><span>Lunas (${escapeHtml(r.pay)})</span><span style="color:#16a34a;">${formatRp(r.total)}</span></div>
+        </div>
+
+        <button type="button" class="modal-cta" onclick="closeModal('reserveModal')">Selesai</button>
       </div>
-      <h2 class="modal-title">Reservasi Berhasil!</h2>
-      <p class="modal-addr" style="margin-bottom:12px;">Tunjukkan kode booking ini saat masuk gate parkir.</p>
-      <div class="ticket-code">${code}</div>
+    `;
+  } catch (err) {
+    if (errBox) {
+      errBox.textContent = err.message;
+      errBox.style.display = 'block';
+    }
+    if (btn) { btn.disabled = false; btn.textContent = 'Bayar & Konfirmasi Reservasi'; }
+  }
+}
 
-      <div style="width:124px;height:124px;margin:0 auto 16px;padding:10px;border:1px solid #e5e7eb;border-radius:12px;background:#fff;">
-        <svg viewBox="0 0 100 100" width="100%" height="100%" fill="#111827">
-          <rect x="6" y="6" width="26" height="26" rx="3" fill="none" stroke="#111827" stroke-width="6"/><rect x="13" y="13" width="12" height="12"/>
-          <rect x="68" y="6" width="26" height="26" rx="3" fill="none" stroke="#111827" stroke-width="6"/><rect x="75" y="13" width="12" height="12"/>
-          <rect x="6" y="68" width="26" height="26" rx="3" fill="none" stroke="#111827" stroke-width="6"/><rect x="13" y="75" width="12" height="12"/>
-          <rect x="42" y="10" width="8" height="8"/><rect x="54" y="18" width="8" height="8"/><rect x="42" y="30" width="16" height="8"/>
-          <rect x="10" y="42" width="14" height="8"/><rect x="30" y="44" width="12" height="12"/><rect x="50" y="46" width="10" height="10"/>
-          <rect x="68" y="42" width="24" height="8"/><rect x="44" y="64" width="12" height="12"/><rect x="64" y="64" width="14" height="8"/>
-          <rect x="82" y="68" width="10" height="22"/><rect x="44" y="84" width="28" height="8"/>
-        </svg>
-      </div>
-
-      <div class="summary-box" style="text-align:left;">
-        <div class="sum-row"><span>Lokasi</span><b>${lot.name}</b></div>
-        <div class="sum-row"><span>Kendaraan</span><b>${escapeHtml(plate)} (${escapeHtml(vehicle)})</b></div>
-        <div class="sum-row"><span>Waktu</span><b>${state.mode === 'bulanan' ? 'Paket 30 Hari' : formatShortDate(state.masuk)}</b></div>
-        <div class="sum-row total"><span>Lunas (${escapeHtml(pay)})</span><span style="color:#16a34a;">${formatRp(total)}</span></div>
-      </div>
-
-      <button type="button" class="modal-cta" onclick="closeModal('reserveModal')">Selesai</button>
-    </div>
-  `;
+async function cancelFromList(code) {
+  try {
+    const res = await fetch(`{{ url('/reservasi') }}/${encodeURIComponent(code)}`, {
+      method: 'DELETE',
+      headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': CSRF_TOKEN },
+    });
+    if (!res.ok) return;
+    const removed = state.bookings.find(b => b.code === code);
+    state.bookings = state.bookings.filter(b => b.code !== code);
+    if (removed) {
+      const lot = PARKING_LOTS.find(l => l.id === removed.lotId);
+      if (lot) lot.slots += 1;
+      renderAll(false);
+    }
+    renderMyBookingsModal();
+  } catch (e) {}
 }
 
 function showMyBookings(e) {
   e.preventDefault();
   toggleAccMenu();
+  renderMyBookingsModal();
+}
+
+function renderMyBookingsModal() {
   const list = state.bookings;
   document.getElementById('detailModalContent').innerHTML = `
     <div style="padding:18px 24px;border-bottom:1px solid #e5e7eb;display:flex;align-items:center;justify-content:space-between;">
@@ -2203,12 +2303,15 @@ function showMyBookings(e) {
         ? `<p style="color:#6b7280;text-align:center;padding:24px 0;">Belum ada reservasi aktif. Pilih lokasi parkir lalu klik <b>Reservasi</b>.</p>`
         : list.map(b => `
             <div class="summary-box" style="margin-bottom:10px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                <b style="font-size:13.5px;color:#111827;">${b.lotName}</b>
-                <span style="background:#dcfce7;color:#166534;font-size:11px;font-weight:700;padding:2px 8px;border-radius:12px;">${b.code}</span>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;">
+                <b style="font-size:13.5px;color:#111827;">${escapeHtml(b.lotName)}</b>
+                <span style="background:#dcfce7;color:#166534;font-size:11px;font-weight:700;padding:2px 8px;border-radius:12px;flex-shrink:0;">${escapeHtml(b.code)}</span>
               </div>
-              <div style="font-size:12px;color:#6b7280;">${escapeHtml(b.plate)} • ${escapeHtml(b.vehicle)} • ${escapeHtml(b.time)}</div>
-              <div style="font-size:13px;font-weight:700;color:#111827;margin-top:6px;">${formatRp(b.total)} (${escapeHtml(b.pay)})</div>
+              <div style="font-size:12px;color:#6b7280;">${b.slot ? `Slot <b>${escapeHtml(b.slot)}</b> • ` : ''}${escapeHtml(b.plate)} • ${escapeHtml(b.vehicle)} • ${escapeHtml(b.time)}</div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+                <span style="font-size:13px;font-weight:700;color:#111827;">${formatRp(b.total)} (${escapeHtml(b.pay)})</span>
+                <button type="button" onclick="cancelFromList('${escapeHtml(b.code)}')" style="border:none;background:#fee2e2;color:#dc2626;padding:4px 10px;border-radius:6px;font-size:11.5px;font-weight:600;cursor:pointer;font-family:inherit;">Batalkan</button>
+              </div>
             </div>
           `).join('')
       }

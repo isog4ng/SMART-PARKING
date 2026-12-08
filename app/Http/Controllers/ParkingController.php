@@ -2,7 +2,14 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Favorite;
+use App\Models\Reservation;
+use App\Models\Vehicle;
+use Carbon\Carbon;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Schema;
 
 class ParkingController extends Controller
 {
@@ -411,15 +418,60 @@ class ParkingController extends Controller
         $lat    = $request->query('lat');
         $lng    = $request->query('lng');
 
+        $lots = self::lots();
+        $myReservations = [];
+        $favoriteIds = [];
+        $defaultVehicle = null;
+
+        try {
+            if (Schema::hasTable('reservations')) {
+                $activeCounts = Reservation::where('status', 'active')
+                    ->selectRaw('parking_lot_id, COUNT(*) as total')
+                    ->groupBy('parking_lot_id')
+                    ->pluck('total', 'parking_lot_id')
+                    ->toArray();
+
+                foreach ($lots as &$lot) {
+                    $taken = $activeCounts[$lot['id']] ?? 0;
+                    $lot['slots'] = max(0, $lot['slots'] - $taken);
+                }
+                unset($lot);
+
+                $myReservations = $this->fetchUserReservations();
+            }
+
+            if (Auth::check()) {
+                if (Schema::hasTable('favorites')) {
+                    $favoriteIds = Favorite::where('user_id', Auth::id())
+                        ->pluck('parking_lot_id')
+                        ->map(fn ($id) => (int) $id)
+                        ->all();
+                }
+                if (Schema::hasTable('vehicles')) {
+                    $v = Vehicle::where('user_id', Auth::id())
+                        ->orderByDesc('is_default')
+                        ->first();
+                    if ($v) {
+                        $defaultVehicle = ['plate' => $v->plate_number, 'type' => $v->vehicle_type];
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            // Gracefully ignore if database/migration isn't ready yet
+        }
+
         return view('parking.search', [
-            'query'         => $query ?: 'Tunjungan Plaza 1-6',
-            'mode'          => $mode,
-            'masuk'         => $masuk,
-            'keluar'        => $keluar,
-            'lat'           => is_numeric($lat) ? (float) $lat : null,
-            'lng'           => is_numeric($lng) ? (float) $lng : null,
-            'googleMapsKey' => trim((string) config('services.google_maps.api_key', '')),
-            'lots'          => self::lots(),
+            'query'          => $query ?: 'Tunjungan Plaza 1-6',
+            'mode'           => $mode,
+            'masuk'          => $masuk,
+            'keluar'         => $keluar,
+            'lat'            => is_numeric($lat) ? (float) $lat : null,
+            'lng'            => is_numeric($lng) ? (float) $lng : null,
+            'googleMapsKey'  => trim((string) config('services.google_maps.api_key', '')),
+            'lots'           => $lots,
+            'myReservations' => $myReservations,
+            'favoriteIds'    => $favoriteIds,
+            'defaultVehicle' => $defaultVehicle,
         ]);
     }
 
@@ -433,12 +485,289 @@ class ParkingController extends Controller
         $masuk  = $request->query('masuk', now()->format('Y-m-d\TH:i'));
         $keluar = $request->query('keluar', now()->addHours(2)->format('Y-m-d\TH:i'));
 
+        $dbSlots = [];
+        $isFavorited = false;
+        $defaultVehicle = null;
+        try {
+            if (Schema::hasTable('reservations')) {
+                $userId = Auth::id();
+                $rows = Reservation::where('parking_lot_id', $lot['id'])
+                    ->where('status', 'active')
+                    ->whereNotNull('slot_code')
+                    ->latest()
+                    ->get();
+
+                foreach ($rows as $row) {
+                    if (isset($dbSlots[$row->slot_code])) {
+                        continue;
+                    }
+                    $isMine = ($userId !== null && $row->user_id === $userId)
+                        || ($userId === null && $row->user_id === null);
+
+                    $dbSlots[$row->slot_code] = [
+                        'id'       => $row->id,
+                        'code'     => $row->booking_code,
+                        'slot'     => $row->slot_code,
+                        'area'     => $row->area,
+                        'lotId'    => $row->parking_lot_id,
+                        'lotName'  => $row->parking_lot_name,
+                        'entrance' => $row->entrance,
+                        'plate'    => $row->plate_number,
+                        'vehicle'  => $row->vehicle_type,
+                        'pay'      => $row->payment_method,
+                        'total'    => $row->total_price,
+                        'time'     => $row->duration_label ?: ($row->booking_type === 'bulanan' ? 'Paket 30 Hari' : 'Reservasi'),
+                        'isMine'   => $isMine,
+                    ];
+                }
+            }
+
+            if (Auth::check()) {
+                if (Schema::hasTable('favorites')) {
+                    $isFavorited = Favorite::where('user_id', Auth::id())
+                        ->where('parking_lot_id', $lot['id'])
+                        ->exists();
+                }
+                if (Schema::hasTable('vehicles')) {
+                    $v = Vehicle::where('user_id', Auth::id())
+                        ->orderByDesc('is_default')
+                        ->first();
+                    if ($v) {
+                        $defaultVehicle = ['plate' => $v->plate_number, 'type' => $v->vehicle_type];
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            // Gracefully fallback if migration hasn't run yet
+        }
+
         return view('parking.detail', [
-            'lot'    => $lot,
-            'query'  => $query ?: $lot['name'],
-            'mode'   => $mode,
-            'masuk'  => $masuk,
-            'keluar' => $keluar,
+            'lot'            => $lot,
+            'query'          => $query ?: $lot['name'],
+            'mode'           => $mode,
+            'masuk'          => $masuk,
+            'keluar'         => $keluar,
+            'dbSlots'        => $dbSlots,
+            'isFavorited'    => $isFavorited,
+            'defaultVehicle' => $defaultVehicle,
         ]);
+    }
+
+    public function myReservations(): JsonResponse
+    {
+        if (! Schema::hasTable('reservations')) {
+            return response()->json(['reservations' => []]);
+        }
+
+        return response()->json([
+            'reservations' => $this->fetchUserReservations(),
+        ]);
+    }
+
+    public function storeReservation(Request $request): JsonResponse
+    {
+        if (! Schema::hasTable('reservations')) {
+            return response()->json([
+                'message' => 'Tabel reservations belum dibuat. Jalankan "php artisan migrate" terlebih dahulu.',
+            ], 500);
+        }
+
+        $validated = $request->validate([
+            'parking_lot_id' => 'required|integer',
+            'slot_code'      => 'nullable|string|max:16',
+            'area'           => 'nullable|string|max:60',
+            'booking_type'   => 'nullable|in:reservasi,bulanan',
+            'plate_number'   => 'required|string|max:30',
+            'vehicle_type'   => 'required|string|max:30',
+            'payment_method' => 'required|string|max:40',
+            'check_in'       => 'nullable|string',
+            'check_out'      => 'nullable|string',
+        ]);
+
+        $lots = self::lots();
+        $lot  = collect($lots)->firstWhere('id', (int) $validated['parking_lot_id']);
+        if (! $lot) {
+            return response()->json(['message' => 'Lokasi parkir tidak ditemukan.'], 404);
+        }
+
+        $bookingType = $validated['booking_type'] ?? 'reservasi';
+        $slotCode    = isset($validated['slot_code']) && trim($validated['slot_code']) !== ''
+            ? strtoupper(trim($validated['slot_code']))
+            : null;
+        $area = $validated['area'] ?? null;
+
+        // Check slot collision or auto-assign free slot
+        $activeSlots = Reservation::where('parking_lot_id', $lot['id'])
+            ->where('status', 'active')
+            ->whereNotNull('slot_code')
+            ->pluck('slot_code')
+            ->all();
+
+        if ($slotCode !== null) {
+            if (in_array($slotCode, $activeSlots, true)) {
+                return response()->json([
+                    'message' => "Slot {$slotCode} sudah terisi. Silakan pilih slot lain.",
+                ], 409);
+            }
+            if (! $area) {
+                $area = str_starts_with($slotCode, 'S-') ? 'Area Parkir Selatan' : 'Area Parkir Utara';
+            }
+        } else {
+            // Auto-assign first free slot for quick bookings from the map page
+            $demoOccupied = self::demoOccupiedSlots($lot['id']);
+            $taken = array_unique(array_merge($activeSlots, $demoOccupied));
+            $candidates = [];
+            for ($i = 1; $i <= 20; $i++) {
+                $candidates[] = 'U-' . str_pad((string) $i, 2, '0', STR_PAD_LEFT);
+            }
+            for ($i = 1; $i <= 20; $i++) {
+                $candidates[] = 'S-' . str_pad((string) $i, 2, '0', STR_PAD_LEFT);
+            }
+            foreach ($candidates as $cand) {
+                if (! in_array($cand, $taken, true)) {
+                    $slotCode = $cand;
+                    $area = str_starts_with($cand, 'S-') ? 'Area Parkir Selatan' : 'Area Parkir Utara';
+                    break;
+                }
+            }
+        }
+
+        // Parse check-in & check-out timestamps
+        $checkIn  = now();
+        $checkOut = now()->addHours(2);
+        try {
+            if (! empty($validated['check_in'])) {
+                $checkIn = Carbon::parse($validated['check_in']);
+            }
+            if (! empty($validated['check_out'])) {
+                $checkOut = Carbon::parse($validated['check_out']);
+            }
+        } catch (\Throwable $e) {
+            // keep defaults
+        }
+
+        // Server-authoritative tariff calculation
+        if ($bookingType === 'bulanan') {
+            $parkingFee    = (int) $lot['monthly'];
+            $durationLabel = 'Paket 30 Hari';
+            $checkOut      = $checkIn->copy()->addDays(30);
+        } else {
+            $diffMinutes   = $checkIn->diffInMinutes($checkOut, false);
+            $hours         = $diffMinutes > 0 ? max(1, (int) ceil($diffMinutes / 60)) : 2;
+            $parkingFee    = (int) $lot['hourly'] * $hours;
+            $durationLabel = "Untuk {$hours} jam";
+        }
+        $serviceFee = 2000;
+        $totalPrice = $parkingFee + $serviceFee;
+
+        // Generate unique booking code
+        do {
+            $bookingCode = 'SP-' . random_int(100000, 999999);
+        } while (Reservation::where('booking_code', $bookingCode)->exists());
+
+        $reservation = Reservation::create([
+            'booking_code'     => $bookingCode,
+            'user_id'          => Auth::id(),
+            'parking_lot_id'   => $lot['id'],
+            'parking_lot_name' => $lot['name'],
+            'entrance'         => $lot['entrance'],
+            'area'             => $area,
+            'slot_code'        => $slotCode,
+            'booking_type'     => $bookingType,
+            'plate_number'     => strtoupper(trim($validated['plate_number'])),
+            'vehicle_type'     => trim($validated['vehicle_type']),
+            'payment_method'   => trim($validated['payment_method']),
+            'check_in'         => $checkIn,
+            'check_out'        => $checkOut,
+            'duration_label'   => $durationLabel,
+            'parking_fee'      => $parkingFee,
+            'service_fee'      => $serviceFee,
+            'total_price'      => $totalPrice,
+            'status'           => 'active',
+        ]);
+
+        return response()->json([
+            'ok'          => true,
+            'reservation' => [
+                'id'       => $reservation->id,
+                'code'     => $reservation->booking_code,
+                'slot'     => $reservation->slot_code,
+                'area'     => $reservation->area,
+                'lotId'    => $reservation->parking_lot_id,
+                'lotName'  => $reservation->parking_lot_name,
+                'entrance' => $reservation->entrance,
+                'plate'    => $reservation->plate_number,
+                'vehicle'  => $reservation->vehicle_type,
+                'pay'      => $reservation->payment_method,
+                'total'    => $reservation->total_price,
+                'time'     => $reservation->duration_label,
+                'status'   => $reservation->status,
+                'isMine'   => true,
+            ],
+        ], 201);
+    }
+
+    public function cancelReservation(string $code): JsonResponse
+    {
+        if (! Schema::hasTable('reservations')) {
+            return response()->json(['message' => 'Tabel reservations tidak ditemukan.'], 500);
+        }
+
+        $reservation = Reservation::where('booking_code', $code)->first();
+        if (! $reservation) {
+            return response()->json(['message' => 'Reservasi tidak ditemukan.'], 404);
+        }
+
+        if ($reservation->user_id !== null && $reservation->user_id !== Auth::id()) {
+            return response()->json(['message' => 'Anda tidak memiliki akses untuk membatalkan reservasi ini.'], 403);
+        }
+
+        $reservation->update(['status' => 'cancelled']);
+
+        return response()->json(['ok' => true, 'code' => $code]);
+    }
+
+    private function fetchUserReservations(): array
+    {
+        $query = Reservation::where('status', 'active')->latest()->limit(20);
+        if (Auth::check()) {
+            $query->where('user_id', Auth::id());
+        } else {
+            $query->whereNull('user_id');
+        }
+
+        return $query->get()->map(fn (Reservation $r) => [
+            'id'       => $r->id,
+            'code'     => $r->booking_code,
+            'slot'     => $r->slot_code,
+            'area'     => $r->area,
+            'lotId'    => $r->parking_lot_id,
+            'lotName'  => $r->parking_lot_name,
+            'entrance' => $r->entrance,
+            'plate'    => $r->plate_number,
+            'vehicle'  => $r->vehicle_type,
+            'pay'      => $r->payment_method,
+            'total'    => $r->total_price,
+            'time'     => $r->duration_label ?: ($r->booking_type === 'bulanan' ? 'Paket 30 Hari' : 'Reservasi'),
+            'status'   => $r->status,
+        ])->all();
+    }
+
+    private static function demoOccupiedSlots(int $lotId): array
+    {
+        $occupied     = [];
+        $northPattern = [2, 4, 7, 12, 15, 19];
+        $southPattern = [1, 5, 8, 13, 16, 18];
+        $shift        = ($lotId - 1) % 5;
+
+        foreach ($northPattern as $n) {
+            $num = (($n + $shift - 1) % 20) + 1;
+            $occupied[] = 'U-' . str_pad((string) $num, 2, '0', STR_PAD_LEFT);
+        }
+        foreach ($southPattern as $n) {
+            $num = (($n + $shift * 2 - 1) % 20) + 1;
+            $occupied[] = 'S-' . str_pad((string) $num, 2, '0', STR_PAD_LEFT);
+        }
+        return $occupied;
     }
 }

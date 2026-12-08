@@ -478,9 +478,13 @@
           <svg width="13" height="13" viewBox="0 0 24 24" fill="rgba(255,255,255,.7)"><path d="M7 10l5 5 5-5z"/></svg>
         </button>
         <div class="acc-dd" id="userDd">
-          <a href="{{ route('dashboard') }}" class="acc-item">Beranda</a>
-          <a href="{{ route('parking.search', ['q' => $query, 'mode' => $mode, 'masuk' => $masuk, 'keluar' => $keluar]) }}" class="acc-item">Peta Lokasi Parkir</a>
-          <button type="button" class="acc-item" onclick="showAllTickets()">Sesi Parkir Saya</button>
+          <a href="{{ route('account.sessions') }}" class="acc-item">Sesi Parkir</a>
+          <a href="{{ route('account.monthly') }}" class="acc-item">Parkir Bulanan</a>
+          <a href="{{ route('account.favorites') }}" class="acc-item">Favorit</a>
+          <div class="acc-sep"></div>
+          <a href="{{ route('account.profile') }}" class="acc-item">Profil</a>
+          <a href="{{ route('account.payments') }}" class="acc-item">Metode Pembayaran</a>
+          <a href="{{ route('account.vehicles') }}" class="acc-item">Kendaraan</a>
           <div class="acc-sep"></div>
           <form action="{{ route('logout') }}" method="POST" style="margin:0">
             @csrf
@@ -515,6 +519,10 @@
       </div>
 
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" id="btnFavDetail" onclick="toggleDetailFav()" class="lot-badge"
+          style="cursor:pointer;font-family:inherit;{{ !empty($isFavorited) ? 'background:rgba(239,68,68,.24);border-color:rgba(248,113,113,.5);color:#fecaca;' : '' }}">
+          {{ !empty($isFavorited) ? '♥ Tersimpan' : '♡ Favorit' }}
+        </button>
         <span class="lot-badge" id="priceBadge">Rp0</span>
         <span class="lot-badge" style="background:rgba(22,163,74,.22);border-color:rgba(74,222,128,.35);color:#86efac;" id="availBadge">40 / 40 tersedia</span>
       </div>
@@ -590,14 +598,17 @@
 
 <script>
 const LOT = @json($lot);
+const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || '';
+const IS_AUTH = @json(Auth::check());
+const DEFAULT_VEHICLE = @json($defaultVehicle ?? null);
+let isFav = @json(!empty($isFavorited));
 const INITIAL_STATE = {
   mode: @json($mode),
   masuk: @json($masuk),
   keluar: @json($keluar),
 };
 
-const STORAGE_KEY = 'sp_lot_slots_' + LOT.id;
-let bookedSlots = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+let bookedSlots = @json($dbSlots ?? (object)[]);
 let selectedSlotCode = null;
 let toastTimer = null;
 
@@ -676,14 +687,15 @@ function renderSlots() {
     const el = document.getElementById(elId);
     el.innerHTML = codes.map(code => {
       const booking = bookedSlots[code];
-      const isOccupied = OCCUPIED_SLOTS.has(code) && !booking;
+      const isMine = Boolean(booking && booking.isMine);
+      const isOccupied = (booking && !booking.isMine) || (OCCUPIED_SLOTS.has(code) && !booking);
       const isSelected = selectedSlotCode === code;
 
       let cls = '';
       let title = `Klik untuk reservasi slot ${code} (${areaName})`;
       let sub = '';
 
-      if (booking) {
+      if (isMine) {
         cls = 'booked';
         title = `Slot ${code} pesanan Anda (${booking.plate}) — klik untuk lihat e-tiket`;
         sub = `<span class="slot-sub">Anda</span>`;
@@ -725,11 +737,12 @@ function renderSlots() {
 }
 
 function onSlotClick(code, areaName) {
-  if (bookedSlots[code]) {
+  const existing = bookedSlots[code];
+  if (existing && existing.isMine) {
     openTicketModal(code);
     return;
   }
-  if (OCCUPIED_SLOTS.has(code)) {
+  if ((existing && !existing.isMine) || OCCUPIED_SLOTS.has(code)) {
     showSlotToast(`Slot ${code} sudah terisi. Silakan pilih slot hijau yang tersedia.`);
     return;
   }
@@ -769,7 +782,7 @@ function openBookingModal(code, areaName) {
 
       <div class="f-grp">
         <label>Nomor Polisi Kendaraan</label>
-        <input type="text" id="mPlate" placeholder="Contoh: L 1234 AB" required
+        <input type="text" id="mPlate" value="${escapeHtml(DEFAULT_VEHICLE?.plate || '')}" placeholder="Contoh: L 1234 AB" required
           style="text-transform:uppercase;font-weight:700;letter-spacing:.5px;"/>
       </div>
 
@@ -777,9 +790,9 @@ function openBookingModal(code, areaName) {
         <div class="f-grp">
           <label>Jenis Kendaraan</label>
           <select id="mVehicle">
-            <option value="Mobil">Mobil</option>
-            <option value="SUV / MPV">SUV / MPV</option>
-            <option value="Motor">Motor</option>
+            <option value="Mobil" ${DEFAULT_VEHICLE?.type === 'Mobil' ? 'selected' : ''}>Mobil</option>
+            <option value="SUV / MPV" ${DEFAULT_VEHICLE?.type === 'SUV / MPV' ? 'selected' : ''}>SUV / MPV</option>
+            <option value="Motor" ${DEFAULT_VEHICLE?.type === 'Motor' ? 'selected' : ''}>Motor</option>
           </select>
         </div>
         <div class="f-grp">
@@ -799,7 +812,8 @@ function openBookingModal(code, areaName) {
         <div class="sum-row total"><span>Total Bayar</span><span id="mTotalVal">${formatRp(total)}</span></div>
       </div>
 
-      <button type="submit" class="btn-primary">Konfirmasi & Booking Slot ${code}</button>
+      <div id="slotFormErr" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#dc2626;font-size:12.5px;font-weight:500;"></div>
+      <button type="submit" class="btn-primary" id="btnSubmitSlot">Konfirmasi & Booking Slot ${code}</button>
     </form>
   `;
   document.getElementById('slotModal').classList.add('open');
@@ -816,42 +830,58 @@ function recalcModalPrice() {
   document.getElementById('mTotalVal').textContent = formatRp(tariff.amount + 2000);
 }
 
-function submitSlotBooking(e, code, areaName) {
+async function submitSlotBooking(e, code, areaName) {
   e.preventDefault();
+  const btn = document.getElementById('btnSubmitSlot');
+  const errBox = document.getElementById('slotFormErr');
+  if (errBox) errBox.style.display = 'none';
+  if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan ke database...'; }
+
   const m1 = document.getElementById('mMasuk')?.value || INITIAL_STATE.masuk;
   const m2 = document.getElementById('mKeluar')?.value || INITIAL_STATE.keluar;
   const plate = document.getElementById('mPlate').value.trim().toUpperCase();
   const vehicle = document.getElementById('mVehicle').value;
   const pay = document.getElementById('mPay').value;
-  const tariff = computeTariff(m1, m2);
-  const total = tariff.amount + 2000;
-  const bookingCode = 'SP-' + Math.floor(100000 + Math.random() * 900000);
 
-  const record = {
-    code: bookingCode,
-    slot: code,
-    area: areaName,
-    lotId: LOT.id,
-    lotName: LOT.name,
-    entrance: LOT.entrance,
-    plate,
-    vehicle,
-    pay,
-    total,
-    time: INITIAL_STATE.mode === 'bulanan' ? 'Paket 30 Hari' : tariff.label,
-  };
+  try {
+    const res = await fetch(`{{ route('reservations.store') }}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'X-CSRF-TOKEN': CSRF_TOKEN,
+      },
+      body: JSON.stringify({
+        parking_lot_id: LOT.id,
+        slot_code: code,
+        area: areaName,
+        booking_type: INITIAL_STATE.mode,
+        plate_number: plate,
+        vehicle_type: vehicle,
+        payment_method: pay,
+        check_in: m1,
+        check_out: m2,
+      }),
+    });
 
-  bookedSlots[code] = record;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(bookedSlots));
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message || 'Gagal menyimpan reservasi.');
+    }
 
-  // Sync to global bookings list shown in navbar
-  const globalBookings = JSON.parse(localStorage.getItem('sp_bookings') || '[]');
-  globalBookings.unshift({ ...record, lotName: `${LOT.name} (Slot ${code})` });
-  localStorage.setItem('sp_bookings', JSON.stringify(globalBookings.slice(0, 15)));
-
-  selectedSlotCode = null;
-  renderSlots();
-  openTicketModal(code);
+    bookedSlots[code] = data.reservation;
+    selectedSlotCode = null;
+    renderSlots();
+    openTicketModal(code);
+  } catch (err) {
+    if (errBox) {
+      errBox.textContent = err.message;
+      errBox.style.display = 'block';
+    } else {
+      showSlotToast(err.message);
+    }
+    if (btn) { btn.disabled = false; btn.textContent = `Konfirmasi & Booking Slot ${code}`; }
+  }
 }
 
 function openTicketModal(code) {
@@ -893,16 +923,33 @@ function openTicketModal(code) {
   document.getElementById('slotModal').classList.add('open');
 }
 
-function cancelSlotBooking(code) {
-  delete bookedSlots[code];
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(bookedSlots));
-  closeSlotModal();
-  renderSlots();
+async function cancelSlotBooking(code) {
+  const b = bookedSlots[code];
+  if (!b) return;
+  try {
+    const res = await fetch(`{{ url('/reservasi') }}/${encodeURIComponent(b.code)}`, {
+      method: 'DELETE',
+      headers: {
+        'Accept': 'application/json',
+        'X-CSRF-TOKEN': CSRF_TOKEN,
+      },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.message || 'Gagal membatalkan reservasi.');
+    }
+    delete bookedSlots[code];
+    closeSlotModal();
+    renderSlots();
+    showSlotToast(`Reservasi slot ${code} berhasil dibatalkan.`);
+  } catch (err) {
+    showSlotToast(err.message);
+  }
 }
 
 function showAllTickets() {
   document.getElementById('userDd')?.classList.remove('open');
-  const list = Object.values(bookedSlots);
+  const list = Object.values(bookedSlots).filter(b => b.isMine);
   document.getElementById('slotModalCard').innerHTML = `
     <div class="modal-head">
       <div style="font-size:16px;font-weight:800;color:#111827;">Reservasi di Lokasi Ini</div>
@@ -931,6 +978,37 @@ function closeSlotModal() {
   selectedSlotCode = null;
   document.getElementById('slotModal').classList.remove('open');
   renderSlots();
+}
+
+async function toggleDetailFav() {
+  if (!IS_AUTH) {
+    window.location.href = `{{ route('login') }}`;
+    return;
+  }
+  try {
+    const res = await fetch(`{{ route('account.favorites.toggle') }}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'X-CSRF-TOKEN': CSRF_TOKEN,
+      },
+      body: JSON.stringify({ parking_lot_id: LOT.id }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || 'Gagal memperbarui favorit.');
+    isFav = Boolean(data.favorited);
+    const btn = document.getElementById('btnFavDetail');
+    if (btn) {
+      btn.textContent = isFav ? '♥ Tersimpan' : '♡ Favorit';
+      btn.style.background = isFav ? 'rgba(239,68,68,.24)' : 'rgba(255,255,255,.09)';
+      btn.style.borderColor = isFav ? 'rgba(248,113,113,.5)' : 'rgba(255,255,255,.14)';
+      btn.style.color = isFav ? '#fecaca' : '#fff';
+    }
+    showSlotToast(data.message);
+  } catch (err) {
+    showSlotToast(err.message);
+  }
 }
 
 function toggleUserDd() {
