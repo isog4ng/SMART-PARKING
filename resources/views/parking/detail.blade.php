@@ -612,25 +612,8 @@ let bookedSlots = @json($dbSlots ?? (object)[]);
 let selectedSlotCode = null;
 let toastTimer = null;
 
-// Generate deterministic realistic occupied slots per parking building
-function generateOccupiedSlots(lotId) {
-  const occupied = new Set();
-  const northPattern = [2, 4, 7, 12, 15, 19];
-  const southPattern = [1, 5, 8, 13, 16, 18];
-  const shift = (lotId - 1) % 5;
-
-  northPattern.forEach(n => {
-    const num = ((n + shift - 1) % 20) + 1;
-    occupied.add('U-' + String(num).padStart(2, '0'));
-  });
-  southPattern.forEach(n => {
-    const num = ((n + shift * 2 - 1) % 20) + 1;
-    occupied.add('S-' + String(num).padStart(2, '0'));
-  });
-  return occupied;
-}
-
-const OCCUPIED_SLOTS = generateOccupiedSlots(LOT.id);
+// Occupied slots unique per parking building (computed deterministically by server)
+const OCCUPIED_SLOTS = new Set(@json($demoOccupied ?? []));
 
 function showSlotToast(msg) {
   const el = document.getElementById('slotToast');

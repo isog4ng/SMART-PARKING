@@ -548,6 +548,7 @@ class ParkingController extends Controller
             'masuk'          => $masuk,
             'keluar'         => $keluar,
             'dbSlots'        => $dbSlots,
+            'demoOccupied'   => self::demoOccupiedSlots($lot['id']),
             'isFavorited'    => $isFavorited,
             'defaultVehicle' => $defaultVehicle,
         ]);
@@ -755,19 +756,32 @@ class ParkingController extends Controller
 
     private static function demoOccupiedSlots(int $lotId): array
     {
-        $occupied     = [];
-        $northPattern = [2, 4, 7, 12, 15, 19];
-        $southPattern = [1, 5, 8, 13, 16, 18];
-        $shift        = ($lotId - 1) % 5;
+        $occupied = [];
 
-        foreach ($northPattern as $n) {
-            $num = (($n + $shift - 1) % 20) + 1;
+        // Distinct deterministic counts per building (Utara: 3..15, Selatan: 2..15)
+        $northCount = 3 + ((int) sprintf('%u', crc32("sp-north-count-{$lotId}")) % 13);
+        $southCount = 2 + ((int) sprintf('%u', crc32("sp-south-count-{$lotId}")) % 14);
+
+        // Unique scattered positions for Area Utara (U-01..U-20)
+        $northNums = range(1, 20);
+        usort($northNums, fn (int $a, int $b) =>
+            ((int) sprintf('%u', crc32("sp-u-{$lotId}-{$a}")))
+            <=> ((int) sprintf('%u', crc32("sp-u-{$lotId}-{$b}")))
+        );
+        foreach (array_slice($northNums, 0, $northCount) as $num) {
             $occupied[] = 'U-' . str_pad((string) $num, 2, '0', STR_PAD_LEFT);
         }
-        foreach ($southPattern as $n) {
-            $num = (($n + $shift * 2 - 1) % 20) + 1;
+
+        // Unique scattered positions for Area Selatan (S-01..S-20)
+        $southNums = range(1, 20);
+        usort($southNums, fn (int $a, int $b) =>
+            ((int) sprintf('%u', crc32("sp-s-{$lotId}-{$a}")))
+            <=> ((int) sprintf('%u', crc32("sp-s-{$lotId}-{$b}")))
+        );
+        foreach (array_slice($southNums, 0, $southCount) as $num) {
             $occupied[] = 'S-' . str_pad((string) $num, 2, '0', STR_PAD_LEFT);
         }
+
         return $occupied;
     }
 }
